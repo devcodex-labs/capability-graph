@@ -57,7 +57,7 @@ for(const mode of ['close','abort','timeout']) {
   let begin,signal;const entered=new Promise(resolve=>{begin=resolve;});
   const pending=await CapabilityGraph.open({providers:[{definition:inlineDefinition}],model:{id:'termination-demo',async select(request){signal=request.signal;begin();return new Promise(()=>{});}}});
   const controller=new AbortController();
-  const operation=pending.match({input:'Demonstrate termination'},{signal:controller.signal,timeoutMs:mode==='timeout'?50:60000});
+  const operation=pending.match({input:'Demonstrate termination'},{signal:controller.signal,...(mode==='timeout'?{timeoutMs:50}:{})});
   const observed=operation.catch(error=>error);
   try {
     await entered;

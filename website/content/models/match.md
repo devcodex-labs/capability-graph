@@ -10,10 +10,10 @@
 const result = await graph.match({
   input: '创建带请求校验的 Acme HTTP 接口',
   context: { facts: { framework: 'acme' } }
-}, { timeoutMs: 60000 });
+});
 ```
 
-`input`是非空用户任务，`context`是显式事实和可选notes；可选`providers`只限制候选根。默认总deadline为60000毫秒，静态方法无需executor。一次match对非空授权候选目录调用一次select，不存在隐式关键词回退；实际token、费用和模型可用性由选定服务决定。
+`input` 是非空用户任务，`context` 是显式事实和可选 notes。可选的 `providers` 只限制候选根。静态方法无需 executor。一次 match 对非空授权候选目录调用一次 select。实际 token、费用和模型可用性由选定服务决定。
 
 
 可注入任意符合接口的借用 executor：
@@ -32,7 +32,7 @@ interface ModelExecutor {
 
 match 返回 status 为 matched/no_match/ambiguous/needs_context，selection 含 ids/可选 reason/missingInformation；graph 按同一固定 Snapshot 执行默认 requires 解析，selection.ids 与 graph.selected 一致。多项都需要时是 matched，多项互斥选择才是 ambiguous。模型判断与节点 applicability 分别呈现，unknown 不被自动转成 needs_context。
 
-默认 60000ms，允许 1–600000 的 timeoutMs，涵盖整次匹配。外部 signal、deadline、close 由首先观察到的终止决定；迟到成功被丢弃。不合作的外部 executor 也不会让 Graph 永久等待，但资源清理仍是该 executor 的责任。借用的 executor 不被 Graph.close 关闭。空候选在配置 executor 后直接 no_match，不调用模型；没有配置时仍报 CG_MODEL_NOT_CONFIGURED。
+省略 `timeoutMs` 时没有默认执行期限。调用者可将 `timeoutMs` 设为 1–2147483647 的整数毫秒，覆盖整次匹配。外部 `signal`、显式期限和 `close()` 以首先观察到的终止为准，迟到结果会被丢弃。即使 executor 忽略信号，Graph 仍会按该原因结束等待，executor 自行负责释放资源。配置 executor 后，空候选直接返回 `no_match`。没有配置时报 `CG_MODEL_NOT_CONFIGURED`。
 
 错误包括 CG_MODEL_NOT_CONFIGURED/UNAVAILABLE/EXECUTOR_UNSAFE/CONTEXT_EXCEEDED/OUTPUT_INVALID/OUTPUT_TOO_LARGE/REFUSED/TIMEOUT/CANCELLED。OpenAI API 凭据与 Codex CLI 网页授权分别配置，运行条件见[版本与兼容](/resources/compatibility)。
 

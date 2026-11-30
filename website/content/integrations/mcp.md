@@ -41,7 +41,9 @@ try {
 
 服务借用 Graph，close 只关闭自身传输，不关闭 Graph。stdio 每连接一个协议实例；HTTP 每请求按官方 handler 管理。服务 start/close 幂等，close 后不能重启同一对象；可创建新对象。HTTP 默认地址 127.0.0.1:3333/mcp，local，只读五工具；stdio stdout 只能是协议。
 
-默认 HTTP 限制：maxBodyBytes 1MiB、maxResponseBytes 20MiB、maxInFlight 32、requestTimeoutMs 30000、shutdownTimeoutMs 5000。路由/方法/Host/Origin/认证/请求体检查在工具调用前执行。allowedHostnames 为部署允许的主机名集合，allowedOrigins 为精确 HTTP(S) origin；缺省拒绝所有带 Origin 的跨来源请求。SDK 默认上游 HTTP handler 不代替这些边界。设置更小的响应预算可能返回 CG_RESULT_TOO_LARGE；流式传输预算失败会中止连接，不能当完整结果。
+默认 HTTP 限制为 `maxBodyBytes` 1 MiB、`maxResponseBytes` 20 MiB、`maxInFlight` 32、`shutdownTimeoutMs` 5000。Node 为请求头接收配置 30 秒期限。静态 HTTP 从请求头收完起默认有 30 秒处理完整请求。启用 match 时，默认只有 30 秒请求体接收期限，收完后取消该计时器。显式设置 `requestTimeoutMs` 时，从请求头收完起覆盖请求体接收、工具处理与响应。
+
+路由、方法、Host、Origin、认证和请求体检查在工具调用前执行。`allowedHostnames` 为部署允许的主机名集合。`allowedOrigins` 为精确 HTTP(S) origin，省略时拒绝带 Origin 的请求。设置更小的响应预算可能返回 `CG_RESULT_TOO_LARGE`。流式传输预算失败时会中止连接。
 
 远程 private 示例 CLI JSON：
 
@@ -63,7 +65,7 @@ try {
 
 代码片段中的 graph 来自[快速开始](/getting-started/quick-start)，由应用创建并最终关闭。
 
-主动模型路径需在 CLI 顶层设置 model 和 enableMatch:true，YOUR_MODEL_ID 替换为你有权限且支持结构化输出的模型。model 为 `{type:'openai',apiKeyEnv:'CG_MODEL_API_KEY',model:'YOUR_MODEL_ID'}` 或 `{type:'codex',command,authHome,scratchRoot,runtimeRoot,model?}`，字段含义见[模型配置](/models/match)。HTTP 开启 match 还必须显式配置 requestTimeoutMs 至少 65000（推荐 75000），涵盖 60 秒 Graph deadline 和协议收尾。匿名公开模式始终拒绝开启它。
+主动模型路径需在 CLI 顶层设置 `model` 和 `enableMatch:true`。`model` 可用 `{type:'openai',apiKeyEnv:'CG_MODEL_API_KEY',model:'YOUR_MODEL_ID'}`，或 `{type:'codex',command,authHome,scratchRoot,runtimeRoot,model?}`。将 `YOUR_MODEL_ID` 换成有权限且支持结构化输出的模型。匿名公开模式禁止开启 match。客户端取消、HTTP 断线或服务关闭会向当前匹配传递取消信号。MCP 客户端和反向代理可另外设定各自的等待期限。字段含义见[模型配置](/models/match)。
 
 CLI 配置 schemaVersion 为 1（可省），providers 必填；可选 allowedProviders、limits、model、transport、enableMatch、http。Provider 来源、所有 documentRoot/模型路径以配置文件目录解析。Codex command 若配置，使用明确的原生可执行路径；不配置则查 PATH。密钥字段只接受环境变量名。validate 验证单 Provider 文件和自身关系；多 Provider 整体一致性用 doctor。doctor 不进行模型付费调用，modelVerification 为 not_run，不能当模型登录测试。SIGINT/SIGTERM 和 stdio EOF 关闭服务。
 
@@ -173,7 +175,7 @@ CG_MCP_URL由此示例读取以选择已有服务，Graph不自动采用该变�
 | capability_graph_read_document | capabilityId、documentId | DocumentReadResult |
 | capability_graph_match（显式启用） | input、可选context/providers | MatchResult |
 
-默认是五个静态查询工具，不是一项能力一个Tool。第六个工具只有服务端显式配置executor和enableMatch:true才出现；它会使用服务端模型，不是自动复用客户端模型。HTTP还需显式requestTimeoutMs>=65000，公开匿名模式禁止开启。
+默认提供五个静态查询工具。第六个工具使用服务端模型，因此需配置 executor 并显式设置 `enableMatch:true`。公开匿名模式禁止开启。HTTP 可按部署需要显式设置 `requestTimeoutMs`。
 
 ## 读取协议封套
 
@@ -191,7 +193,7 @@ stdio协商2025-06-18时，当前官方SDK2.3.1实测仍返回content:[]、struc
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "capability-graph",
-      "version": "2.1.1"
+      "version": "2.2.0"
     }
   },
   "content": [],
@@ -279,7 +281,7 @@ stdio协商2025-06-18时，当前官方SDK2.3.1实测仍返回content:[]、struc
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "capability-graph",
-      "version": "2.1.1"
+      "version": "2.2.0"
     }
   },
   "content": [

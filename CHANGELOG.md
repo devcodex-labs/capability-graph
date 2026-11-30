@@ -1,5 +1,12 @@
 # Capability Graph
 
+## 2.2.0
+
+- `CapabilityGraph.match()` 默认没有执行期限。调用者可用 `signal` 取消，或传入 `timeoutMs` 为整次匹配设置期限。Graph 保留首次终止原因并拒绝迟到结果。
+- OpenAI 适配器通过 Undici 直接调用 HTTPS Responses，移除可选 OpenAI SDK 依赖及兼容矩阵。保留代理、TLS 和连接保护，限制响应体大小，并在失败或取消时释放请求资源。
+- Codex 模型进程沿用 Graph 信号，移除固定执行期限。保留 CLI 0.163.0 与 Linux bubblewrap 探测、进程组终止及隔离约束。
+- 启用 match 的 HTTP MCP 默认只限制请求接收时间。部署方可显式设置 `http.limits.requestTimeoutMs`。静态 HTTP 保留默认 30 秒请求期限，公开只读模式继续禁止 match。
+
 ## 2.1.1
 
 - OpenAI 适配器的代理处理与文档一致：遵循 `NO_PROXY`/`no_proxy`，空的代理变量视为未设置而不再屏蔽后续变量；代理断开 CONNECT 隧道或连接失败时立即返回 `CG_MODEL_UNAVAILABLE`，不再紧密重连。

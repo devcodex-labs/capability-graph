@@ -24,7 +24,7 @@ Tool Adapter 以 ok:false/error 返回；MCP 执行错误 isError:true，文本�
 | CG_DOCUMENT_REFERENCE_ONLY | URL 只作为引用；不要期望自动 HTTP 抓取 |
 | CG_DOCUMENT_TOO_LARGE / CG_DOCUMENT_UNREADABLE | 超限/编码/不稳定或不可读文件（含命名管道等非普通文件，直接拒绝不等待）；修正文档或受信预算 |
 | CG_MODEL_NOT_CONFIGURED | 调用 match 却没有 executor；配置后调用，静态查询可继续 |
-| CG_MODEL_UNAVAILABLE | 缺可选 SDK、认证/网络/服务不可用；检查模型配置和访问 |
+| CG_MODEL_UNAVAILABLE | 认证、连接、服务或模型生成失败。根据 `nextAction` 检查配置、访问或决定是否重试。 |
 | CG_MODEL_EXECUTOR_UNSAFE | Codex 平台/版本/隔离前提不满足；提供支持环境，不降级 |
 | CG_MODEL_CONTEXT_EXCEEDED | 上游上下文不足；缩小授权目录/请求 |
 | CG_MODEL_OUTPUT_INVALID / CG_MODEL_INVALID_SELECTION | 候选结构、ID、状态或范围错误；不接受编造/越权选择 |

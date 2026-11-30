@@ -66,7 +66,11 @@ export interface ResolvedNode { capability: CapabilityDetail; applicability: App
 export interface ResolveResult { selected: string[]; nodes: ResolvedNode[]; edges: RelationEdge[]; unresolved: UnresolvedEdge[]; meta: ResultMeta }
 export type MatchStatus = 'matched' | 'no_match' | 'ambiguous' | 'needs_context';
 export interface MatchQuery { input: string; context?: MatchContext; providers?: string[] }
-export interface MatchOptions { signal?: AbortSignal; timeoutMs?: number }
+export interface MatchOptions {
+  signal?: AbortSignal;
+  /** Optional deadline for the whole match, in milliseconds (1–2147483647). */
+  timeoutMs?: number;
+}
 export interface MatchResult { status: MatchStatus; selection: { ids: string[]; reason?: string; missingInformation: string[] }; graph: ResolveResult }
 export type ModelSelection =
   | { decision: 'selected'; ids: [string, ...string[]]; reason?: string }

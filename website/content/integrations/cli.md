@@ -10,6 +10,8 @@
 
 配置相对路径按配置文件目录解析。现有图谱命令失败退出 1，stderr 为安全 GraphError JSON；stdout 为成功结果或 MCP 协议。serve 就绪信息写 stderr，SIGINT/SIGTERM 与 stdio EOF 关闭资源。
 
+配置 `model` 和 `enableMatch:true` 后，模型匹配默认没有执行期限。HTTP 部署可通过 `http.limits.requestTimeoutMs` 为完整请求设置期限。配置项见 [MCP](/integrations/mcp)。
+
 ## Codex 维护命令
 
 | 命令 | 可选项 | 行为 |

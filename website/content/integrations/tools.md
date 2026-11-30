@@ -16,7 +16,7 @@ else console.error(result.error.code, result.error.phase);
 
 graph 的完整创建/释放流程见[快速开始](/getting-started/quick-start)。每个定义含 name/description/inputSchema/outputSchema，自包含 Draft2020 Schema。definitions 只读，调用返回 {ok:true,data} 或 {ok:false,error}，复用 SDK 语义。
 
-call(name,args?,options?) 默认 args 为 {}；options.signal/timeoutMs 控制 match。未知/禁用工具明确报错。默认五工具；createGraphTools(graph,{enableMatch:true}) 要求 Graph 已配置模型，才增加第六个 match。
+`call(name,args?,options?)` 的 `args` 默认为 `{}`。调用者可用 `options.signal` 取消 match，或用 `options.timeoutMs` 设置执行期限。省略 `timeoutMs` 时没有执行期限。未知或禁用的工具会报错。默认提供五个静态工具。Graph 已配置模型时，可通过 `createGraphTools(graph,{enableMatch:true})` 增加 match。
 
 宿主当前模型读 Catalog、选择 ID、Resolve；不需要二次模型调用。Adapter 借用 Graph，不关闭它，不动态注册 Provider 中所谓执行工具。接入特定 Agent 的工具格式由调用方转换。
 

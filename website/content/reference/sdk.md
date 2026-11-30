@@ -149,12 +149,12 @@ const result = await graph.readDocument({ capabilityId: 'acme::route', documentI
 match(query: MatchQuery, options?: MatchOptions): Promise<MatchResult>
 ```
 
-input非空；context/providers可选；timeoutMs默认60000、整数1～600000毫秒，signal为AbortSignal。
+`input` 非空。`context` 和 `providers` 可选。省略 `timeoutMs` 时没有执行期限。显式 `timeoutMs` 为 1–2147483647 的整数毫秒，涵盖整次匹配。`signal` 接受 `AbortSignal`。
 
 status/selection/graph；配置executor后才可调用，空候选不调用select；业务状态与技术错误分开。
 
 ```js
-const result = await graph.match({ input: '创建接口' }, { timeoutMs: 60000 });
+const result = await graph.match({ input: '创建接口' });
 ```
 
 ### reload

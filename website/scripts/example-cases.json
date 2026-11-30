@@ -158,7 +158,7 @@
       "category": "conditional",
       "page": "models/openai.md",
       "title": "openai.mjs",
-      "prerequisites": "Node20.19+ (20.x) with openai@6.49.0, or Node22.12+/24 with openai@6.49.0 or 7.39.0; account, API key, permitted model and Responses strict; real paid requests require separate user authorization."
+      "prerequisites": "Supported Node version, API key, and a permitted model with strict Responses support. Paid requests require separate authorization."
     },
     {
       "id": "codex",

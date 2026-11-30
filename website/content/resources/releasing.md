@@ -7,7 +7,7 @@
 推送 `vMAJOR.MINOR.PATCH` 稳定版本 tag 后，`release.yml` 自动完成以下步骤：
 
 1. 检查 tag、包版本、锁文件、Plugin、站点与 MCP 身份版本，并确认该提交属于 main。
-2. 运行 Linux/Windows × Node 20.19.0/22.12.0/24 的基础测试与独立消费者；22.12/24还需SDK7完整测试。再完成文档构建、浏览器检查和发版保护测试，不能将本地Windows结果当成远端六格CI通过。
+2. 运行 Linux/Windows × Node 20.19.0/22.12.0/24 的全量测试与独立消费者。全量测试包含实际 HTTPS 和代理传输。再完成文档构建、浏览器检查和发版保护测试，并在 GitHub Actions 核对远端六格 CI 状态。
 3. 构建一个经过独立消费者验证的 npm 包，生成 SHA256SUMS，查询 Registry 是否已有相同版本。
 4. 发布该包并附 npm provenance，再下载 Registry 包核对字节，检查精确版本和默认安装、公开入口与 CLI。
 5. 创建或恢复同名 GitHub Release，上传同一个包与 SHA256SUMS。

@@ -43,7 +43,7 @@ SDK 相对路径按 open 时 cwd 固定。CLI 对 Provider、documentRoot、Code
 | resolve.ids/getCapabilities.ids | 缺少失败 | 输入失败 | 非法，根数组必须非空 |
 | resolve.relations | 默认requires闭包 | CG_INPUT_INVALID | 只取根 |
 | 查询context | 空事实 | CG_CONTEXT_INVALID | 结构非法 |
-| match.options.timeoutMs | 60000毫秒 | CG_INPUT_INVALID | 类型非法 |
+| match.options.timeoutMs | 无执行期限 | CG_INPUT_INVALID | 显式设置须为 1–2147483647 的整数毫秒 |
 | open.limits或某个预算值 | 容器省略用默认；容器中显式undefined预算值不合法 | CG_CONFIG_INVALID | 容器非法 |
 | MCP http及其预算/认证字段 | 按字段默认 | CG_CONFIG_INVALID | 仅allowedOrigins/allowedHostnames等数组字段可为空 |
 
@@ -85,7 +85,7 @@ createMcpServer({graph,transport,enableMatch?,http?}) 的 graph/transport 必填
 | limits.maxBodyBytes | 正安全整数 | 1048576 |
 | limits.maxResponseBytes | 正安全整数 | 20971520 |
 | limits.maxInFlight | 正安全整数 | 32 |
-| limits.requestTimeoutMs | 整数1–2147483647（毫秒） | 30000；HTTP enableMatch 时必须显式 >=65000，推荐 75000 |
+| limits.requestTimeoutMs | 整数1–2147483647（毫秒） | 静态 HTTP 默认 30000。启用 match 时默认只给请求体接收 30000 毫秒，处理阶段无期限。显式值从请求头收完起覆盖整次请求。 |
 | limits.shutdownTimeoutMs | 整数1–2147483647（毫秒） | 5000；超出范围在服务监听前报 CG_CONFIG_INVALID |
 
 public-readonly 必须显式 Graph 授权，禁止 enableMatch。HTTP 服务不自行提供 TLS/OAuth。stdio 的 stdout 仅协议；同一 API 的 http 字段不改变 stdio 本身的进程传输。
