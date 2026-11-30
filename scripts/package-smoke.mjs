@@ -41,14 +41,15 @@ await fs.writeFile(path.join(consumer, 'tsconfig.json'), JSON.stringify({ compil
 await fs.writeFile(path.join(consumer, 'consumer.ts'), `import { CapabilityGraph, GraphError, type ProviderDefinition, type ModelExecutor, type MatchResult, type CapabilityRelations } from '@devcodex/capability-graph';
 import {createGraphTools, type GraphTools} from '@devcodex/capability-graph/tools';
 import {createMcpServer, type McpServerAddress} from '@devcodex/capability-graph/mcp';
-import {createOpenAIExecutor} from '@devcodex/capability-graph/adapters/openai';
+import {createOpenAIExecutor, type OpenAIExecutorOptions} from '@devcodex/capability-graph/adapters/openai';
 import {createCodexExecutor} from '@devcodex/capability-graph/adapters/codex';
 const relations:CapabilityRelations={requires:['consumer::base']};
 const definition:ProviderDefinition={providerId:'consumer',name:'Consumer',version:'1',capabilities:[]};void relations;
 const model:ModelExecutor={id:'test',async select(){return {decision:'none',ids:[]};}};
+const openai:OpenAIExecutorOptions={apiKey:'controlled',model:'controlled'};
 const graph=await CapabilityGraph.open({providers:[{definition}],model});
 const result:MatchResult=await graph.match({input:'test'}); const tools:GraphTools=createGraphTools(graph); const address:McpServerAddress=await createMcpServer({graph,transport:'http',http:{port:0}}).start();
-void [GraphError,result,tools,address,createOpenAIExecutor,createCodexExecutor];await graph.close();
+void [GraphError,result,tools,address,createOpenAIExecutor(openai),createCodexExecutor];await graph.close();
 `);
 run(process.execPath, ['node_modules/typescript/bin/tsc', '--pretty', 'false'], consumer);
 await fs.writeFile(path.join(consumer, 'consumer.mjs'), `import assert from 'node:assert/strict';
@@ -69,8 +70,19 @@ const server=createMcpServer({graph,transport:'http',http:{port:0}});const addr=
 try{await client.connect(new StreamableHTTPClientTransport(new URL(addr.url)));assert.equal((await client.listTools()).tools.length,5);assert.deepEqual((await client.callTool({name:'capability_graph_resolve',arguments:{ids:['consumer::route'],context:{facts:{enabled:true}}}})).structuredContent,resolved);}finally{await client.close();await server.close();}
 const stdio=new Client({name:'packed-stdio',version:'1'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});const transport=new StdioClientTransport({command:process.execPath,args:['node_modules/@devcodex/capability-graph/dist/cli/main.js','serve','--config','config.json'],stderr:'pipe'});transport.stderr?.on('data',()=>{});
 try{await stdio.connect(transport);assert.equal((await stdio.listTools()).tools.length,5);assert.equal((await stdio.callTool({name:'capability_graph_list_catalog',arguments:{}})).structuredContent.items.length,2);}finally{await stdio.close();}assert.equal(transport.pid,null);
-const optional=await CapabilityGraph.open({providers:[{definition}],model:createOpenAIExecutor({apiKey:'synthetic-not-sent',model:'not-called'})});await assert.rejects(optional.match({input:'choose'}),e=>e instanceof GraphError&&e.code==='CG_MODEL_UNAVAILABLE');await optional.close();
-assert.equal(typeof createCodexExecutor({command:'/nonexistent'}).select,'function');await graph.close();await assert.rejects(graph.listCatalog(),e=>e.code==='CG_GRAPH_CLOSED');console.log('PASS packed runtime, all exports, optional-SDK absence, HTTP, stdio and cleanup');
+let calls=0,status='completed';
+const model=createOpenAIExecutor({apiKey:'synthetic-not-sent',model:'controlled',fetch:async(url,init)=>{
+  calls++;assert.equal(String(url),'https://api.openai.com/v1/responses');
+  const body=JSON.parse(init.body);assert.equal(body.store,false);assert.equal(body.text.format.strict,true);
+  return Response.json({status,error:null,output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:JSON.stringify({decision:'selected',ids:['consumer::route'],reason:null,missingInformation:[]})}]}]});
+}});
+const matching=await CapabilityGraph.open({providers:[{definition}],model});
+try{
+  assert.equal((await matching.match({input:'choose'})).status,'matched');assert.equal(calls,1);
+  status='failed';await assert.rejects(matching.match({input:'choose'}),e=>e instanceof GraphError&&e.code==='CG_MODEL_UNAVAILABLE');assert.equal(calls,2);
+  status='in_progress';await assert.rejects(matching.match({input:'choose'}),e=>e instanceof GraphError&&e.code==='CG_MODEL_OUTPUT_INVALID');assert.equal(calls,3);
+}finally{await matching.close();}
+assert.equal(typeof createCodexExecutor({command:'/nonexistent'}).select,'function');await graph.close();await assert.rejects(graph.listCatalog(),e=>e.code==='CG_GRAPH_CLOSED');console.log('PASS packed runtime, strict Responses without OpenAI SDK, HTTP, stdio and cleanup');
 `);
 await fs.appendFile(path.join(consumer, 'consumer.mjs'), `
 const embeddedClient=new Client({name:'embedded-consumer',version:'1'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
@@ -110,44 +122,7 @@ run(process.execPath, [path.join(source, 'scripts/check-doc-examples.mjs')], con
   CG_DOC_ARTIFACTS_DIR: path.join(root, 'docs-examples'),
   CG_DOC_PACKAGE_INTEGRITY: pack.integrity
 });
-// Keep the no-SDK consumer intact; each SDK gets its own valid manifest and dependency tree.
-const [major, minor] = process.versions.node.split('.').map(Number);
-const sdkVersions = ['6.49.0', ...(major > 22 || major === 22 && minor >= 12 ? ['7.39.0'] : [])];
-const sdkConsumers = [];
-for (const sdk of sdkVersions) {
-  const directory = path.join(root, 'consumer-openai-' + sdk);
-  await fs.mkdir(directory);
-  await fs.writeFile(path.join(directory, 'package.json'), JSON.stringify({name: 'packed-openai-consumer', version: '0.0.0', private: true, type: 'module', dependencies: {[manifest.name]: `file:${tarball}`, openai: sdk, typescript: '5.9.2', '@types/node': '20.19.0'}}));
-  run('npm', ['install', '--engine-strict', '--no-audit', '--no-fund'], directory);
-  run('npm', ['ls', 'openai', '@types/node'], directory);
-  assert.equal(JSON.parse(await fs.readFile(path.join(directory, 'node_modules/openai/package.json'), 'utf8')).version, sdk);
-  assert(!(await fs.lstat(path.join(directory, 'node_modules', manifest.name))).isSymbolicLink());
-  await fs.writeFile(path.join(directory, 'adapter.ts'), `import {CapabilityGraph, type ModelExecutor} from '@devcodex/capability-graph';
-import {createOpenAIExecutor, type OpenAIExecutorOptions} from '@devcodex/capability-graph/adapters/openai';
-const options:OpenAIExecutorOptions={apiKey:'controlled',model:'controlled'};
-const model:ModelExecutor=createOpenAIExecutor(options);void [CapabilityGraph,model];\n`);
-  await fs.writeFile(path.join(directory, 'tsconfig.json'), JSON.stringify({compilerOptions:{target:'ES2022',module:'NodeNext',moduleResolution:'NodeNext',strict:true,noEmit:true,skipLibCheck:false},files:['adapter.ts']}));
-  run(process.execPath, ['node_modules/typescript/bin/tsc', '--pretty', 'false'], directory);
-  await fs.writeFile(path.join(directory, 'adapter.mjs'), `import assert from 'node:assert/strict';
-import {CapabilityGraph,GraphError} from '@devcodex/capability-graph';
-import {createOpenAIExecutor} from '@devcodex/capability-graph/adapters/openai';
-let calls=0,status='completed';
-const model=createOpenAIExecutor({apiKey:'synthetic-never-sent',model:'controlled',fetch:async(url,init)=>{
-  calls++;assert.equal(String(url),'https://api.openai.com/v1/responses');
-  const body=JSON.parse(init.body);assert.equal(body.store,false);assert.equal(body.text.format.strict,true);
-  return Response.json({id:'resp_packed',object:'response',created_at:1,status,error:null,model:'controlled',output:[{type:'message',role:'assistant',id:'msg_packed',status:'completed',content:[{type:'output_text',annotations:[],text:JSON.stringify({decision:'selected',ids:['packed::route'],reason:null,missingInformation:[]})}]}]});
-}});
-const graph=await CapabilityGraph.open({providers:[{definition:{providerId:'packed',name:'Packed',version:'1',capabilities:[{id:'route',name:'Route',description:'A route'}]}}],model});
-try{
-  const result=await graph.match({input:'Choose the route'});assert.equal(result.status,'matched');assert.equal(calls,1);
-  status='failed';await assert.rejects(graph.match({input:'Choose the route'}),e=>e instanceof GraphError&&e.code==='CG_MODEL_UNAVAILABLE');assert.equal(calls,2);
-  status='in_progress';await assert.rejects(graph.match({input:'Choose the route'}),e=>e instanceof GraphError&&e.code==='CG_MODEL_OUTPUT_INVALID');assert.equal(calls,3);
-}finally{await graph.close();}
-console.log('PASS packed OpenAI SDK ${sdk}: strict Responses, final status, no retries, types20 and cleanup');\n`);
-  const runtime = run(process.execPath, ['adapter.mjs'], directory).trim();
-  sdkConsumers.push({sdk, directory, types:'PASS (Node20.19; skipLibCheck=false)', runtime});
-}
-const evidence = { status: 'PASS', node: process.version, platform: process.platform, tarball, integrity: pack.integrity, files: pack.files, consumer, optionalSDKsAbsent: true, sdkConsumers, types: 'PASS (Node20.19; skipLibCheck=false)', runtime: runtime.trim(), bin: 'PASS', examples: 'PASS minimal/multi-provider/embedded MCP', maintenance: 'PASS installed setup/doctor/clean' };
+const evidence = { status: 'PASS', node: process.version, platform: process.platform, tarball, integrity: pack.integrity, files: pack.files, consumer, modelSDKsAbsent: true, types: 'PASS (Node20.19; skipLibCheck=false)', runtime: runtime.trim(), bin: 'PASS', examples: 'PASS minimal/multi-provider/embedded MCP', maintenance: 'PASS installed setup/doctor/clean' };
 await fs.writeFile(path.join(root, 'evidence.json'), JSON.stringify(evidence, null, 2));
 if (process.env.CG_RELEASE_DIR) {
   const output = path.resolve(process.env.CG_RELEASE_DIR), repository = await fs.realpath(source);

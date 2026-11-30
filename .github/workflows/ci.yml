@@ -43,7 +43,3 @@ jobs:
       - run: npm run smoke:package
         env:
           CG_ARTIFACTS_DIR: ${{ runner.temp }}/capability graph 中文 artifacts
-      - run: npm run test:openai:compat
-        if: matrix.node != '20.19.0'
-        env:
-          CG_ARTIFACTS_DIR: ${{ runner.temp }}/capability graph SDK7 中文 artifacts

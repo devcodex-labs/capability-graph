@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import net from 'node:net';
 import { GraphError } from '../src/index.js';
 import { createOpenAIExecutor } from '../src/adapters/openai.js';
@@ -56,4 +57,26 @@ test('a proxy that closes the CONNECT tunnel fails fast without hidden reconnect
   assert.ok(result.failure instanceof GraphError && result.failure.code === 'CG_MODEL_UNAVAILABLE', String(result.failure));
   assert.ok(result.proxy <= 2, `proxy saw ${result.proxy} CONNECT attempts`);
   assert.ok(result.elapsed < 2000, `took ${result.elapsed}ms`);
+});
+
+test('parent cancellation releases a CONNECT that has never answered', { timeout: 5000 }, async () => {
+  const saved = keys.map(key => [key, process.env[key]] as const);
+  const parent = new AbortController();
+  let socket: net.Socket | undefined;
+  const proxy = net.createServer(connection => { socket = connection; });
+  proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
+  try {
+    for (const key of keys) delete process.env[key];
+    process.env.HTTPS_PROXY = `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`;
+    const model = createOpenAIExecutor({ apiKey: 'synthetic', model: 'controlled', baseURL: 'https://api.example.test/v1' });
+    const accepted = once(proxy, 'connection');
+    const rejected = assert.rejects(model.select({ input: 'x', context: {}, catalog: [], revision: 'r', signal: parent.signal }), { code: 'CG_MODEL_CANCELLED' });
+    const [connection] = await accepted as [net.Socket];
+    const closed = once(connection, 'close');
+    assert.match(String((await once(connection, 'data'))[0]), /^CONNECT api\.example\.test:443/);
+    parent.abort(); await rejected; await closed;
+  } finally {
+    parent.abort(); socket?.destroy(); await new Promise(resolve => proxy.close(resolve));
+    for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
 });

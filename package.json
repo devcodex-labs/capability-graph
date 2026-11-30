@@ -64,7 +64,6 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node scripts/test.mjs",
-    "test:openai:compat": "node scripts/test-openai-compat.mjs",
     "smoke:package": "node scripts/package-smoke.mjs",
     "release:check": "node scripts/check-release.mjs",
     "release:registry": "node scripts/release-registry.mjs",
@@ -84,15 +83,6 @@
   },
   "devDependencies": {
     "@types/node": "20.19.0",
-    "openai": "6.49.0",
     "typescript": "5.9.2"
-  },
-  "peerDependencies": {
-    "openai": "^6.49.0 || ^7.39.0"
-  },
-  "peerDependenciesMeta": {
-    "openai": {
-      "optional": true
-    }
   }
 }

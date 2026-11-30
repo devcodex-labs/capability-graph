@@ -4,7 +4,6 @@ import { CapabilityGraph, GraphError } from '../src/index.js';
 import { createOpenAIExecutor } from '../src/adapters/openai.js';
 import { createCodexExecutor } from '../src/adapters/codex.js';
 import type { ModelExecutor } from '../src/index.js';
-import type { Response as OpenAIResponse } from 'openai/resources/responses/responses';
 
 const graph = (model: ModelExecutor) => CapabilityGraph.open({ providers: [{ definition: { providerId: 'acme', name: 'Acme', version: '1', capabilities: [{ id: 'route', name: 'Route', description: 'HTTP routes' }] } }], model });
 const error = (code: string) => (e: unknown) => e instanceof GraphError && e.code === code;
@@ -12,11 +11,12 @@ const wire = { decision: 'selected', ids: ['acme::route'], reason: null, missing
 function output(text: string, refusal = false): Response {
   return Response.json({ id: 'resp_synthetic', object: 'response', created_at: 1, status: 'completed', model: 'controlled-transport', error: null, incomplete_details: null, output: [{ type: 'message', role: 'assistant', id: 'msg_synthetic', status: 'completed', content: refusal ? [{ type: 'refusal', refusal: text }] : [{ type: 'output_text', text, annotations: [] }] }] });
 }
-test('OpenAI adapter uses the actual SDK strict Responses protocol with only authorized selection data', async () => {
+test('OpenAI adapter sends a strict Responses request with only authorized selection data', async () => {
   let calls = 0;
   const model = createOpenAIExecutor({ apiKey: 'synthetic-test-key', model: 'controlled-transport', fetch: async (url, init) => {
     calls++; assert.equal(String(url), 'https://api.openai.com/v1/responses');
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer synthetic-test-key');
+    assert.equal(init?.method, 'POST'); assert.equal(init.redirect, 'error');
     const body = JSON.parse(init!.body as string);
     assert.equal(body.model, 'controlled-transport'); assert.equal(body.store, false); assert.equal(body.text.format.strict, true);
     assert.deepEqual(body.text.format.schema.required, ['decision', 'ids', 'reason', 'missingInformation']);
@@ -52,13 +52,9 @@ test('Codex adapter rejects unsupported platforms or a missing CLI before starti
 });
 
 const completeResponse = {
-  // SDK 7 adds metadata absent from SDK 6's type; retain it without widening the response contract.
-  id: 'resp_boundary', object: 'response', created_at: 1, ...{ access_programs: null },
-  output_text: JSON.stringify(wire), status: 'completed', error: null, incomplete_details: null,
-  instructions: null, metadata: {}, model: 'controlled', parallel_tool_calls: false,
-  temperature: 1, tool_choice: 'auto', tools: [], top_p: 1,
+  id: 'resp_boundary', object: 'response', status: 'completed', error: null,
   output: [{ type: 'message', role: 'assistant', id: 'msg_boundary', status: 'completed', content: [{ type: 'output_text', text: JSON.stringify(wire), annotations: [], logprobs: [] }] }],
-} satisfies OpenAIResponse;
+};
 
 for (const [label, overrides, code] of [
   ['failed', { status: 'failed', error: { code: 'server_error', message: 'private upstream detail' } }, 'CG_MODEL_UNAVAILABLE'],
@@ -70,6 +66,8 @@ for (const [label, overrides, code] of [
   ['missing status', { status: undefined }, 'CG_MODEL_OUTPUT_INVALID'],
   ['completed with error', { error: { code: 'server_error', message: 'private upstream detail' } }, 'CG_MODEL_OUTPUT_INVALID'],
   ['missing error field', { error: undefined }, 'CG_MODEL_OUTPUT_INVALID'],
+  ['tool call', { output: [{ type: 'function_call' }, ...completeResponse.output] }, 'CG_MODEL_OUTPUT_INVALID'],
+  ['incomplete message', { output: [{ ...completeResponse.output[0], status: 'incomplete' }] }, 'CG_MODEL_OUTPUT_INVALID'],
 ] as const) test(`OpenAI final response rejects ${label} even with valid selection output`, async () => {
   let calls = 0;
   const g = await graph(createOpenAIExecutor({ apiKey: 'synthetic', model: 'controlled', fetch: async () => { calls++; return Response.json({ ...completeResponse, ...overrides }); } }));
@@ -91,4 +89,28 @@ for (const [label, content] of [
 test('OpenAI transport TypeError remains unavailable rather than a decoded-output failure', async () => {
   const g = await graph(createOpenAIExecutor({ apiKey: 'synthetic', model: 'controlled', fetch: async () => { throw new TypeError('private network detail'); } }));
   try { await assert.rejects(g.match({ input: 'x' }), e => error('CG_MODEL_UNAVAILABLE')(e) && !(e as Error).message.includes('private')); } finally { await g.close(); }
+});
+
+test('OpenAI cancels non-success, oversized, and aborted bodies from a trusted fetch', async () => {
+  for (const [status, code] of [[503, 'CG_MODEL_UNAVAILABLE'], [200, 'CG_MODEL_OUTPUT_TOO_LARGE']] as const) {
+    let cancelled = false;
+    const model = createOpenAIExecutor({ apiKey: 'synthetic', model: 'controlled', fetch: async () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(524289)); },
+      cancel() { cancelled = true; },
+    }), { status, headers: { 'content-type': 'application/json' } }) });
+    const g = await graph(model);
+    try { await assert.rejects(g.match({ input: 'x' }), error(code)); assert(cancelled); }
+    finally { await g.close(); }
+  }
+  const parent = new AbortController();
+  const request = { input: 'x', catalog: [], context: {}, revision: 'r', signal: parent.signal };
+  let pulled!: () => void; let cancelled = false;
+  const pulling = new Promise<void>(resolve => { pulled = resolve; });
+  const model = createOpenAIExecutor({ apiKey: 'synthetic', model: 'controlled', baseURL: 'https://gateway.example/tenant/v1/', fetch: async (url, init) => {
+    assert.equal(String(url), 'https://gateway.example/tenant/v1/responses');
+    assert.equal(init?.signal, parent.signal);
+    return new Response(new ReadableStream({ pull() { pulled(); }, cancel() { cancelled = true; } }), { headers: { 'content-type': 'application/json' } });
+  } });
+  const operation = assert.rejects(model.select(request), error('CG_MODEL_CANCELLED'));
+  await pulling; parent.abort('private abort reason'); await operation; assert(cancelled);
 });
