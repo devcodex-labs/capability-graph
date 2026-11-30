@@ -1,4 +1,5 @@
-import { fetch as undiciFetch, Agent, EnvHttpProxyAgent, Pool } from 'undici';
+import { Readable } from 'node:stream';
+import { request as undiciRequest, Agent, EnvHttpProxyAgent, Pool } from 'undici';
 import { GraphError, fail } from '../errors.js';
 import { modelWireSchema, selectionFromWire, validateSelection } from '../model.js';
 import { selectionInput, selectionInstructions } from './prompt.js';
@@ -22,7 +23,11 @@ function cancelled(signal: AbortSignal): GraphError {
   return signal.reason instanceof GraphError ? signal.reason : new GraphError('CG_MODEL_CANCELLED', 'match', 'Model request cancelled', 'retry');
 }
 
-type TransportResponse = Response | Awaited<ReturnType<typeof undiciFetch>>;
+interface TransportResponse {
+  status: number;
+  contentType: string | null | undefined;
+  body: Response['body'] | ReturnType<typeof Readable.toWeb>;
+}
 
 async function readJSON(response: TransportResponse, limit: number, signal: AbortSignal): Promise<unknown> {
   const reader = response.body?.getReader();
@@ -34,7 +39,7 @@ async function readJSON(response: TransportResponse, limit: number, signal: Abor
   let complete = false;
   try {
     if (signal.aborted) throw cancelled(signal);
-    const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    const type = response.contentType?.split(';')[0]?.trim().toLowerCase();
     if (type !== 'application/json' && !type?.endsWith('+json')) fail('CG_MODEL_OUTPUT_INVALID', 'match', 'Model response must be JSON', 'retry');
     for (;;) {
       const { done, value } = await reader.read();
@@ -114,6 +119,8 @@ export function createOpenAIExecutor(options: OpenAIExecutorOptions): ModelExecu
     async select(request) {
       if (request.signal.aborted) throw cancelled(request.signal);
       let dispatcher: Agent | EnvHttpProxyAgent | undefined;
+      let transportSignal: AbortSignal | undefined;
+      const abortTransport = () => { void dispatcher?.destroy().catch(() => {}); };
       try {
         const connectionFailure = new AbortController();
         if (!customFetch) {
@@ -128,18 +135,38 @@ export function createOpenAIExecutor(options: OpenAIExecutorOptions): ModelExecu
           };
           dispatcher = proxy ? new EnvHttpProxyAgent({ ...transport, httpProxy: proxy, httpsProxy: proxy, noProxy: env('NO_PROXY', 'no_proxy') ?? '' }) : new Agent(transport);
         }
-        const signal = dispatcher ? AbortSignal.any([request.signal, connectionFailure.signal]) : request.signal;
+        if (dispatcher) {
+          transportSignal = AbortSignal.any([request.signal, connectionFailure.signal]);
+          // Cancel the dispatcher even while a request is still queued behind CONNECT.
+          transportSignal.addEventListener('abort', abortTransport, { once: true });
+        }
+        const signal = transportSignal ?? request.signal;
         const init = {
           method: 'POST', signal, redirect: 'error' as const,
           headers: { authorization: 'Bearer ' + apiKey, accept: 'application/json', 'content-type': 'application/json' },
           body: JSON.stringify({ model, instructions: selectionInstructions, input: selectionInput(request), store: false, text: { format: { type: 'json_schema', name: 'capability_selection', strict: true, schema: modelWireSchema } } }),
         };
-        const response = customFetch ? await customFetch(endpoint, init) : await undiciFetch(endpoint, { ...init, dispatcher: dispatcher! });
+        let response: TransportResponse;
+        if (customFetch) {
+          const result = await customFetch(endpoint, init);
+          response = { status: result.status, contentType: result.headers.get('content-type'), body: result.body };
+        } else {
+          // Request directly, without Fetch's automatic 421 replay or any redirect/retry interceptor.
+          const { statusCode, headers, body } = await undiciRequest(endpoint, {
+            dispatcher: dispatcher!, method: 'POST', idempotent: false, signal,
+            headers: { ...init.headers, 'accept-encoding': 'identity' }, body: init.body,
+          });
+          const contentType = headers['content-type'];
+          response = {
+            status: statusCode, contentType: typeof contentType === 'string' ? contentType : undefined,
+            body: Readable.toWeb(body, { strategy: { highWaterMark: 0 } }),
+          };
+        }
         if (signal.aborted) {
           void response.body?.cancel().catch(() => {});
           throw cancelled(signal);
         }
-        if (!response.ok) await rejectHTTP(response, envelopeLimit, signal);
+        if (response.status < 200 || response.status >= 300) await rejectHTTP(response, envelopeLimit, signal);
         const result = await readJSON(response, envelopeLimit, signal);
         const text = selectionText(result);
         if (Buffer.byteLength(text, 'utf8') > maximum) fail('CG_MODEL_OUTPUT_TOO_LARGE', 'match', 'Model output exceeds its byte budget', 'narrow_scope');
@@ -150,7 +177,10 @@ export function createOpenAIExecutor(options: OpenAIExecutorOptions): ModelExecu
         if (request.signal.aborted) throw cancelled(request.signal);
         if (error instanceof GraphError) throw error;
         fail('CG_MODEL_UNAVAILABLE', 'match', 'OpenAI request failed; check API access and configuration', 'check_config');
-      } finally { await dispatcher?.destroy(); }
+      } finally {
+        transportSignal?.removeEventListener('abort', abortTransport);
+        await dispatcher?.destroy();
+      }
     },
   };
 }

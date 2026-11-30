@@ -115,6 +115,7 @@ async function verifyHTTPS(): Promise<void> {
       const { req, res, body: payload } = await nextRequest();
       assert.equal(req.url, '/v1/responses'); assert.equal(req.method, 'POST');
       assert.equal(req.headers.authorization, 'Bearer synthetic-loopback');
+      assert.equal(req.headers['accept-encoding'], 'identity');
       const data = JSON.parse(payload);
       assert.equal(data.store, false); assert.equal(data.text.format.strict, true);
       assert.equal(connects, Number(useProxy));
@@ -137,6 +138,29 @@ async function verifyHTTPS(): Promise<void> {
       assert.equal(res.writableEnded, false);
     }
 
+    for (const status of [421, 307]) {
+      const created = channel('undici:request:create');
+      const dispatches: string[] = [];
+      const observe = (event: unknown) => {
+        const { request } = event as { request: { method: string; path: string } };
+        if (request.method === 'POST') dispatches.push(request.path);
+      };
+      created.subscribe(observe);
+      try {
+        const failed = assert.rejects(graph.match({ input: 'choose a route' }), { code: 'CG_MODEL_UNAVAILABLE', nextAction: 'check_config' });
+        const { req, res, body: payload } = await nextRequest();
+        assert.equal(req.method, 'POST'); assert.equal(JSON.parse(payload).model, 'fixture');
+        res.writeHead(status, status === 307 ? { ...json, location: '/redirect-target' } : json).end('{}');
+        await failed;
+        assert.deepEqual(dispatches, ['/v1/responses'], `HTTP ${status} must dispatch one POST`);
+      } finally { created.unsubscribe(observe); }
+    }
+
+    const contextExceeded = assert.rejects(graph.match({ input: 'too much context' }), { code: 'CG_MODEL_CONTEXT_EXCEEDED' });
+    const { res: contextError } = await nextRequest();
+    contextError.writeHead(400, json).end(JSON.stringify({ error: { code: 'context_length_exceeded' } }));
+    await contextExceeded;
+
     const parent = new AbortController();
     const cancelled = assert.rejects(graph.match({ input: 'hold headers' }, { signal: parent.signal }), { code: 'CG_MODEL_CANCELLED' });
     const { res: waiting } = await nextRequest();
@@ -152,7 +176,7 @@ async function verifyHTTPS(): Promise<void> {
     await chunk;
     await graph.close();
     await closed; await partialClosed;
-    assert.deepEqual(attempts, Array(6).fill('/v1/responses'));
+    assert.deepEqual(attempts, Array(9).fill('/v1/responses'));
     assert.equal(connects, 2);
   } finally {
     await graph.close();

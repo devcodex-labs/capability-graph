@@ -71,7 +71,7 @@ try {
 
 成功stdout为完整MatchResult，结构和四种业务状态见[结果处理](/models/match)。GraphError输出code/phase/nextAction；认证、额度、网关协议不兼容等不得当作no_match。未配置的环境变量会在创建Graph前明确报错。
 
-适配器发送本次 input、Context、授权精简 Catalog 和 Revision。Responses 请求使用 `text.format` 的 `json_schema` 与 `strict:true`，并设置 `store:false`，只发送一次且禁止重定向。等待模型响应头和响应体没有默认期限。连接建立仍受 Undici 的连接保护约束。调用者可通过 `signal`、显式 `timeoutMs` 或 `close()` 结束匹配并取消请求。
+适配器发送本次 input、Context、授权精简 Catalog 和 Revision。Responses 请求使用 `text.format` 的 `json_schema` 与 `strict:true`，并设置 `store:false`。内置传输只发送一次 POST，收到 421 或重定向也会结束这次请求。内置传输通过 `Accept-Encoding: identity` 请求未压缩的 JSON。等待模型响应头和响应体没有默认期限。连接建立仍受 Undici 的连接保护约束。调用者可通过 `signal`、显式 `timeoutMs` 或 `close()` 结束匹配并取消请求。
 
 内置传输按顺序选用第一个非空的 `HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`。`NO_PROXY` 或 `no_proxy` 指定直连主机，可包括子域、端口或 `*`。传输校验 TLS，代理隧道或直连失败会返回 `CG_MODEL_UNAVAILABLE`。传入自定义 `fetch` 时由应用负责代理和连接策略。
 

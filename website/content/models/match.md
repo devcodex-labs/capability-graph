@@ -32,7 +32,7 @@ interface ModelExecutor {
 
 match 返回 status 为 matched/no_match/ambiguous/needs_context，selection 含 ids/可选 reason/missingInformation；graph 按同一固定 Snapshot 执行默认 requires 解析，selection.ids 与 graph.selected 一致。多项都需要时是 matched，多项互斥选择才是 ambiguous。模型判断与节点 applicability 分别呈现，unknown 不被自动转成 needs_context。
 
-省略 `timeoutMs` 时没有默认执行期限。调用者可将 `timeoutMs` 设为 1–2147483647 的整数毫秒，覆盖整次匹配。外部 `signal`、显式期限和 `close()` 以首先观察到的终止为准，迟到结果会被丢弃。即使 executor 忽略信号，Graph 仍会按该原因结束等待，executor 自行负责释放资源。配置 executor 后，空候选直接返回 `no_match`。没有配置时报 `CG_MODEL_NOT_CONFIGURED`。
+省略 `timeoutMs` 时没有默认执行期限。调用者可将 `timeoutMs` 设为 1–2147483647 的整数毫秒，覆盖整次匹配。外部 `signal`、显式期限和 `close()` 以首先观察到的终止为准。若尚未观察到其他终止原因，Graph 会在 executor 逾期返回或抛错时报告超时并取消信号。即使 executor 忽略信号，Graph 仍会按该原因结束等待，executor 自行负责释放资源。配置 executor 后，空候选直接返回 `no_match`。没有配置时报 `CG_MODEL_NOT_CONFIGURED`。
 
 错误包括 CG_MODEL_NOT_CONFIGURED/UNAVAILABLE/EXECUTOR_UNSAFE/CONTEXT_EXCEEDED/OUTPUT_INVALID/OUTPUT_TOO_LARGE/REFUSED/TIMEOUT/CANCELLED。OpenAI API 凭据与 Codex CLI 网页授权分别配置，运行条件见[版本与兼容](/resources/compatibility)。
 

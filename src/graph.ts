@@ -182,6 +182,9 @@ export class CapabilityGraph {
     };
     const cancel = () => terminate(new GraphError('CG_MODEL_CANCELLED', 'match', 'Model selection cancelled', 'retry'));
     const expire = () => terminate(new GraphError('CG_MODEL_TIMEOUT', 'match', 'Model selection deadline exceeded', 'retry'));
+    const observeDeadline = () => {
+      if (!terminal && timeout !== undefined && performance.now() - begun >= timeout) expire();
+    };
     const timer = remaining === undefined ? undefined : setTimeout(expire, Math.ceil(remaining));
     this.#active.add(terminate);
     if (signal instanceof AbortSignal) signal.addEventListener('abort', cancel, { once: true });
@@ -189,16 +192,16 @@ export class CapabilityGraph {
       const request = Object.freeze({ input: q.input, context: freezeJSON(copyJSON(ctx)), catalog: freezeJSON(copyJSON(entries)), revision: snapshot.revision, signal: controller.signal });
       const operation = Promise.resolve().then(() => { if (terminal) throw terminal; return this.#model!.select(request); }).catch(error => { throw modelFailure(error); });
       const output = await Promise.race([operation, termination]);
-      if (timeout !== undefined && performance.now() - begun >= timeout) expire();
+      observeDeadline();
       if (terminal) throw terminal;
       const selection = validateSelection(output, new Set(entries.map(entry => entry.id)), this.#limits.maxModelOutputBytes);
       const status = selection.decision === 'selected' ? 'matched' : selection.decision === 'none' ? 'no_match' : selection.decision;
       const result: MatchResult = { status, selection: { ids: selection.ids, ...(selection.reason === undefined ? {} : { reason: selection.reason }), missingInformation: selection.decision === 'needs_context' ? selection.missingInformation : [] }, graph: resolveSnapshot(snapshot, selection.ids, ctx, ['requires']) };
       const bounded = this.#result(result, 'match');
-      if (timeout !== undefined && performance.now() - begun >= timeout) expire();
+      observeDeadline();
       if (terminal) throw terminal;
       settled = true; return bounded;
-    } catch (error) { if (terminal) throw terminal; throw error; }
+    } catch (error) { observeDeadline(); throw terminal ?? error; }
     finally { settled = true; if (timer !== undefined) clearTimeout(timer); this.#active.delete(terminate); if (signal instanceof AbortSignal) signal.removeEventListener('abort', cancel); }
   }
   async close(): Promise<void> {

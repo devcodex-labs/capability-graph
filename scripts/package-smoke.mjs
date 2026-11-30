@@ -23,8 +23,9 @@ function run(command, args, cwd = source, extra = {}) {
 run(process.execPath, ['scripts/build.mjs']);
 await fs.mkdir(stage); const manifest = JSON.parse(await fs.readFile(path.join(source, 'package.json'), 'utf8'));
 await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify(manifest, null, 2));
-await fs.cp(build, path.join(stage, 'dist'), { recursive: true, filter: name => path.basename(name) !== 'node_modules' });
-for (const name of manifest.files.filter(name => name !== 'dist')) await fs.cp(path.join(source, name), path.join(stage, name), { recursive: true });
+const copyOptions = { recursive: true, filter: name => path.basename(name) !== 'node_modules' };
+await fs.cp(build, path.join(stage, 'dist'), copyOptions);
+for (const name of manifest.files.filter(name => name !== 'dist')) await fs.cp(path.join(source, name), path.join(stage, name), copyOptions);
 const pack = JSON.parse(run('npm', ['pack', '--json'], stage))[0]; const tarball = path.join(stage, pack.filename);
 assert(!pack.files.some(f => /(^|\/)(?:auth\.json|node_modules|src|test|website|docs|\.env)(?:\/|$)/.test(f.path)));
 assert(!Object.keys(manifest.scripts).some(key => /^(?:preinstall|install|postinstall|prepare)$/.test(key)));

@@ -54,6 +54,36 @@ test('explicit deadlines accept the Node timer range and preserve the first term
   assert.equal(signal?.reason.code, 'CG_GRAPH_CLOSED');
 });
 
+test('a late executor error enforces an explicit deadline and keeps any earlier termination', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [mode, expected] of [
+    ['late', 'CG_MODEL_TIMEOUT'], ['early', 'CG_MODEL_UNAVAILABLE'], ['no-deadline', 'CG_MODEL_UNAVAILABLE'],
+    ['cancel-first', 'CG_MODEL_CANCELLED'], ['close-first', 'CG_GRAPH_CLOSED'],
+  ] as const) {
+    now = 0;
+    const parent = new AbortController();
+    let modelSignal!: AbortSignal;
+    const graph = await create({ id: 'throws', select(request) {
+      modelSignal = request.signal;
+      if (mode !== 'early') now = 80;
+      if (mode === 'cancel-first') parent.abort();
+      if (mode === 'close-first') void graph.close();
+      throw new Error('private executor error');
+    } });
+    try {
+      const config = { signal: parent.signal, ...(mode === 'no-deadline' ? {} : { timeoutMs: 30 }) };
+      await assert.rejects(graph.match({ input: 'route' }, config), actual => {
+        assert(error(expected)(actual), mode);
+        assert.equal(modelSignal.aborted, expected !== 'CG_MODEL_UNAVAILABLE', mode);
+        assert.equal(modelSignal.reason, modelSignal.aborted ? actual : undefined, mode);
+        return true;
+      });
+    } finally { await graph.close(); }
+  }
+});
+
 test('match validates executor configuration even for empty catalogs; configured empty never invokes select', async () => {
   const missing = await create(); await assert.rejects(missing.match({ input: 'route' }), error('CG_MODEL_NOT_CONFIGURED')); await missing.close();
   let calls = 0; const empty = await CapabilityGraph.open({ providers: [], model: { id: 'empty', async select(): Promise<never> { calls++; throw new Error(); } } });
