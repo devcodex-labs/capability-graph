@@ -161,16 +161,16 @@ export class CapabilityGraph {
     if (Buffer.byteLength(q.input, 'utf8') > this.#limits.maxInputBytes) fail('CG_INPUT_TOO_LARGE', 'match', 'Input exceeds maxInputBytes', 'fix_input');
     const settings = options === undefined ? {} : descriptors(options, 'CG_INPUT_INVALID', 'match');
     if (Object.keys(settings).some(key => !['signal', 'timeoutMs'].includes(key))) fail('CG_INPUT_INVALID', 'match', 'Unknown match option', 'fix_input');
-    const timeout = settings.timeoutMs?.value === undefined ? 60000 : settings.timeoutMs.value;
+    const timeout: unknown = settings.timeoutMs?.value;
     const signal: unknown = settings.signal?.value;
-    if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 600000 || signal !== undefined && !(signal instanceof AbortSignal)) fail('CG_INPUT_INVALID', 'match', 'Invalid match timeout or AbortSignal', 'fix_input');
+    if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 1 || timeout > 2147483647) || signal !== undefined && !(signal instanceof AbortSignal)) fail('CG_INPUT_INVALID', 'match', 'Invalid match timeout or AbortSignal', 'fix_input');
     const scope = this.#scope(snapshot, q.providers, 'match');
     if (!this.#model) fail('CG_MODEL_NOT_CONFIGURED', 'match', 'match requires a ModelExecutor', 'check_config');
     if (signal instanceof AbortSignal && signal.aborted) fail('CG_MODEL_CANCELLED', 'match', 'Model selection cancelled', 'retry');
     const entries = [...snapshot.capabilities.values()].filter(c => scope.has(c.providerId)).map(catalog).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     if (bytes(entries) > this.#limits.maxModelCatalogBytes) fail('CG_MODEL_CONTEXT_EXCEEDED', 'match', 'Complete model catalog exceeds maxModelCatalogBytes', 'narrow_scope');
-    const remaining = timeout - (performance.now() - begun);
-    if (remaining <= 0) fail('CG_MODEL_TIMEOUT', 'match', 'Model selection deadline exceeded', 'retry');
+    const remaining = timeout === undefined ? undefined : timeout - (performance.now() - begun);
+    if (remaining !== undefined && remaining <= 0) fail('CG_MODEL_TIMEOUT', 'match', 'Model selection deadline exceeded', 'retry');
     if (!entries.length) return this.#result({ status: 'no_match', selection: { ids: [], missingInformation: [] }, graph: resolveSnapshot(snapshot, [], ctx, ['requires']) }, 'match');
     const controller = new AbortController();
     let terminal: GraphError | undefined; let settled = false;
@@ -181,24 +181,25 @@ export class CapabilityGraph {
       terminal = error; controller.abort(error); rejectTermination(error);
     };
     const cancel = () => terminate(new GraphError('CG_MODEL_CANCELLED', 'match', 'Model selection cancelled', 'retry'));
-    const timer = setTimeout(() => terminate(new GraphError('CG_MODEL_TIMEOUT', 'match', 'Model selection deadline exceeded', 'retry')), remaining);
+    const expire = () => terminate(new GraphError('CG_MODEL_TIMEOUT', 'match', 'Model selection deadline exceeded', 'retry'));
+    const timer = remaining === undefined ? undefined : setTimeout(expire, Math.ceil(remaining));
     this.#active.add(terminate);
     if (signal instanceof AbortSignal) signal.addEventListener('abort', cancel, { once: true });
     try {
       const request = Object.freeze({ input: q.input, context: freezeJSON(copyJSON(ctx)), catalog: freezeJSON(copyJSON(entries)), revision: snapshot.revision, signal: controller.signal });
       const operation = Promise.resolve().then(() => { if (terminal) throw terminal; return this.#model!.select(request); }).catch(error => { throw modelFailure(error); });
       const output = await Promise.race([operation, termination]);
-      if (!terminal && performance.now() - begun >= timeout) terminate(new GraphError('CG_MODEL_TIMEOUT', 'match', 'Model selection deadline exceeded', 'retry'));
+      if (timeout !== undefined && performance.now() - begun >= timeout) expire();
       if (terminal) throw terminal;
       const selection = validateSelection(output, new Set(entries.map(entry => entry.id)), this.#limits.maxModelOutputBytes);
       const status = selection.decision === 'selected' ? 'matched' : selection.decision === 'none' ? 'no_match' : selection.decision;
       const result: MatchResult = { status, selection: { ids: selection.ids, ...(selection.reason === undefined ? {} : { reason: selection.reason }), missingInformation: selection.decision === 'needs_context' ? selection.missingInformation : [] }, graph: resolveSnapshot(snapshot, selection.ids, ctx, ['requires']) };
       const bounded = this.#result(result, 'match');
-      if (performance.now() - begun >= timeout) terminate(new GraphError('CG_MODEL_TIMEOUT', 'match', 'Model selection deadline exceeded', 'retry'));
+      if (timeout !== undefined && performance.now() - begun >= timeout) expire();
       if (terminal) throw terminal;
       settled = true; return bounded;
     } catch (error) { if (terminal) throw terminal; throw error; }
-    finally { settled = true; clearTimeout(timer); this.#active.delete(terminate); if (signal instanceof AbortSignal) signal.removeEventListener('abort', cancel); }
+    finally { settled = true; if (timer !== undefined) clearTimeout(timer); this.#active.delete(terminate); if (signal instanceof AbortSignal) signal.removeEventListener('abort', cancel); }
   }
   async close(): Promise<void> {
     this.#closed = true;

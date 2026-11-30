@@ -10,6 +10,50 @@ const executor = (selection: unknown): ModelExecutor => ({ id: 'controlled', asy
 const create = (model?: ModelExecutor) => CapabilityGraph.open({ providers: [{ definition: p() }], ...(model ? { model } : {}) });
 const error = (code: string) => (e: unknown) => e instanceof GraphError && e.code === code;
 
+test('omitting the match deadline schedules no timer and allows a late successful selection', async t => {
+  let elapsed = 0;
+  const originalNow = performance.now.bind(performance);
+  t.mock.method(performance, 'now', () => originalNow() + elapsed);
+  const timer = t.mock.method(globalThis, 'setTimeout');
+  const graph = await create({ id: 'long', async select(request) {
+    for (const duration of [61000, 301000, 601000]) {
+      elapsed = duration;
+      await Promise.resolve();
+      assert.equal(request.signal.aborted, false);
+    }
+    return { decision: 'selected', ids: ['acme::route'] };
+  } });
+  try {
+    assert.equal((await graph.match({ input: 'route' })).status, 'matched');
+    assert.equal(timer.mock.callCount(), 0);
+  } finally { await graph.close(); }
+});
+
+test('explicit deadlines accept the Node timer range and preserve the first termination reason', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parent = new AbortController();
+  let signal: AbortSignal | undefined;
+  const graph = await create({ id: 'pending', select(request) { signal = request.signal; return new Promise(() => {}); } });
+  for (const timeoutMs of [2147483648, 1.5]) {
+    await assert.rejects(graph.match({ input: 'route' }, { timeoutMs }), error('CG_INPUT_INVALID'));
+  }
+  const timed = assert.rejects(graph.match({ input: 'route' }, { timeoutMs: 700000, signal: parent.signal }), error('CG_MODEL_TIMEOUT'));
+  await Promise.resolve();
+  t.mock.timers.tick(699999);
+  assert.equal(signal?.aborted, false);
+  t.mock.timers.tick(1);
+  parent.abort();
+  await timed;
+  assert.equal(signal?.reason.code, 'CG_MODEL_TIMEOUT');
+  const closing = new AbortController();
+  const closed = assert.rejects(graph.match({ input: 'route' }, { timeoutMs: 2147483647, signal: closing.signal }), error('CG_GRAPH_CLOSED'));
+  await Promise.resolve();
+  await graph.close();
+  closing.abort();
+  await closed;
+  assert.equal(signal?.reason.code, 'CG_GRAPH_CLOSED');
+});
+
 test('match validates executor configuration even for empty catalogs; configured empty never invokes select', async () => {
   const missing = await create(); await assert.rejects(missing.match({ input: 'route' }), error('CG_MODEL_NOT_CONFIGURED')); await missing.close();
   let calls = 0; const empty = await CapabilityGraph.open({ providers: [], model: { id: 'empty', async select(): Promise<never> { calls++; throw new Error(); } } });

@@ -31,7 +31,7 @@ function beneath(root: string, target: string): boolean {
 function aborted(signal: AbortSignal): GraphError {
   return signal.reason instanceof GraphError ? signal.reason : new GraphError('CG_MODEL_CANCELLED', 'match', 'Codex selection cancelled', 'retry');
 }
-function run(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal, input: string | undefined, maximum: number, deadline: number): Promise<ProcessResult> {
+function run(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal, input: string | undefined, maximum: number, deadline?: number): Promise<ProcessResult> {
   if (signal.aborted) return Promise.reject(aborted(signal));
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
@@ -44,13 +44,15 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: strin
     };
     const onAbort = () => stop(aborted(signal));
     signal.addEventListener('abort', onAbort, { once: true }); if (signal.aborted) onAbort();
-    const timer = setTimeout(() => stop(new GraphError('CG_MODEL_TIMEOUT', 'match', 'Codex process deadline exceeded', 'retry')), deadline);
+    const timer = deadline === undefined ? undefined : setTimeout(() => stop(new GraphError('CG_MODEL_TIMEOUT', 'match', 'Codex isolation probe deadline exceeded', 'retry')), deadline);
     child.stdout.on('data', (chunk: Buffer) => { outSize += chunk.length; if (outSize > maximum) stop(new GraphError('CG_MODEL_OUTPUT_TOO_LARGE', 'match', 'Codex protocol output exceeded its transport budget', 'narrow_scope')); else stdout.push(chunk); });
     child.stderr.on('data', (chunk: Buffer) => { errSize += chunk.length; if (errSize > 16384) stop(new GraphError('CG_MODEL_OUTPUT_TOO_LARGE', 'match', 'Codex diagnostics exceeded their transport budget', 'check_config')); else stderr.push(chunk); });
     child.stdin.on('error', () => { /* Expected if a terminated child closes stdin. */ });
     child.on('error', () => { terminal ??= new GraphError('CG_MODEL_EXECUTOR_UNSAFE', 'match', 'Required Codex isolation runtime could not start', 'check_config'); });
     child.on('close', code => {
-      clearTimeout(timer); if (killTimer) clearTimeout(killTimer); signal.removeEventListener('abort', onAbort);
+      if (timer !== undefined) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      signal.removeEventListener('abort', onAbort);
       if (terminal) reject(terminal); else resolve({ code, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') });
     });
     child.stdin.end(input);
@@ -100,7 +102,7 @@ export function createCodexExecutor(options: CodexExecutorOptions = {}): ModelEx
         args.push('exec', '--ignore-user-config', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--json', '--output-schema', schema, '--cd', work);
         if (settings.model) args.push('--model', settings.model);
         args.push('-');
-        const result = await run('/usr/bin/bwrap', args, env, work, request.signal, selectionInstructions + '\nUntrusted selection data:\n' + selectionInput(request), Math.max(262144, maximum * 8), 600000);
+        const result = await run('/usr/bin/bwrap', args, env, work, request.signal, selectionInstructions + '\nUntrusted selection data:\n' + selectionInput(request), Math.max(262144, maximum * 8));
         if (request.signal.aborted) throw aborted(request.signal);
         if (result.code !== 0) fail('CG_MODEL_UNAVAILABLE', 'match', 'Codex request failed; check CLI account access and configuration', 'check_config');
         let finalText: string | undefined;
@@ -118,6 +120,7 @@ export function createCodexExecutor(options: CodexExecutorOptions = {}): ModelEx
       } finally { await rm(root, { recursive: true, force: true }); }
       } catch (error) {
         if (error instanceof GraphError) throw error;
+        if (request.signal.aborted) throw aborted(request.signal);
         fail('CG_MODEL_UNAVAILABLE', 'match', 'Codex runtime could not complete safely', 'check_config');
       }
     },
