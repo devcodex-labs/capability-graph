@@ -126,9 +126,9 @@ test('public service requires explicit scope, hides body by default and rejects 
   try { const result = await client.callTool({ name: 'capability_graph_read_document', arguments: { capabilityId: 'acme::route', documentId: '中文说明' } }); assert.equal(result.isError, true); assert.equal(JSON.parse((result.content as Array<{ text: string }>)[0]!.text).code, 'CG_ACCESS_DENIED'); }
   finally { await client.close(); await server.close(); }
   const modelGraph = await CapabilityGraph.open({ providers: [{ definition: p() }], allowedProviders: ['acme'], model: { id: 'no-cost', async select() { throw new Error('Must not run'); } } });
-  assert.throws(() => createMcpServer({ graph: modelGraph, transport: 'http', enableMatch: true, http: { access: 'public-readonly', limits: { requestTimeoutMs: 75000 } } }), e => e instanceof GraphError && e.code === 'CG_CONFIG_INVALID'); await modelGraph.close();
+  assert.throws(() => createMcpServer({ graph: modelGraph, transport: 'http', enableMatch: true, http: { access: 'public-readonly' } }), e => e instanceof GraphError && e.code === 'CG_CONFIG_INVALID'); await modelGraph.close();
 }));
-test('HTTP in-flight/deadline controls are real and close leaves borrowed Graph usable', async () => fixture(async (_root, graph) => {
+test('HTTP in-flight and default static deadline controls leave the borrowed Graph usable', async t => fixture(async (_root, graph) => {
   const read = graph.readDocument.bind(graph); let start!: () => void; let release!: () => void;
   const started = new Promise<void>(resolve => { start = resolve; }); const gate = new Promise<void>(resolve => { release = resolve; });
   graph.readDocument = async q => { start(); await gate; return read(q); };
@@ -137,10 +137,17 @@ test('HTTP in-flight/deadline controls are real and close leaves borrowed Graph 
     const call = client.callTool({ name: 'capability_graph_read_document', arguments: { capabilityId: 'acme::route', documentId: '中文说明' } }); await started;
     assert.equal((await fetch(address.url)).status, 429); release(); assert.equal((await call).isError, false);
   } finally { release(); await client.close(); await server.close(); }
-  graph.readDocument = async q => { await delay(80); return read(q); };
-  const slow = await connected(graph, { limits: { requestTimeoutMs: 20 } });
-  try { await assert.rejects(slow.client.callTool({ name: 'capability_graph_read_document', arguments: { capabilityId: 'acme::route', documentId: '中文说明' } })); await delay(100); }
-  finally { await slow.client.close(); await slow.server.close(); }
+  const blocked = new Promise<void>(resolve => { start = resolve; });
+  const letFinish = new Promise<void>(resolve => { release = resolve; });
+  graph.readDocument = async q => { start(); await letFinish; return read(q); };
+  const slow = await connected(graph);
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const pending = assert.rejects(slow.client.callTool({ name: 'capability_graph_read_document', arguments: { capabilityId: 'acme::route', documentId: '中文说明' } }, { timeout: 900000 }), /Request deadline exceeded/);
+    await blocked;
+    t.mock.timers.tick(30000);
+    await pending;
+  } finally { release(); t.mock.timers.reset(); await slow.client.close(); await slow.server.close(); }
   assert.equal((await graph.listCatalog()).items.length, 2);
 }));
 test('actual serialized MCP result budget returns an explicit tool error instead of truncation', async () => {
@@ -217,7 +224,7 @@ test('an explicit short HTTP request deadline cancels an active match', { timeou
   } finally { t.mock.timers.reset(); await client.close(); await server.close(); await graph.close(); }
 });
 
-test('official modern HTTP cancellation reaches the borrowed Graph model and server shutdown aborts an active turn', async () => {
+test('HTTP MCP cancellation, socket disconnect and server shutdown reach the borrowed Graph model', { timeout: 10000 }, async () => {
   let started!: () => void, aborted!: () => void;
   let begin = new Promise<void>(resolve => { started = resolve; });
   let end = new Promise<void>(resolve => { aborted = resolve; });
@@ -227,10 +234,36 @@ test('official modern HTTP cancellation reaches the borrowed Graph model and ser
   const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0, limits: { shutdownTimeoutMs: 500 } } });
   const address = await server.start(); if (address.transport !== 'http') throw new Error();
   const client = new Client({ name: 'cancellation-probe', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
-  await client.connect(new StreamableHTTPClientTransport(new URL(address.url)));
+  let callBody: Record<string, unknown> | undefined;
+  let callHeaders: Record<string, string> | undefined;
+  await client.connect(new StreamableHTTPClientTransport(new URL(address.url), { fetch: async (input, init) => {
+    if (typeof init?.body === 'string') {
+      const message = JSON.parse(init.body);
+      if (message.method === 'tools/call') {
+        callBody = message;
+        callHeaders = Object.fromEntries(new Headers(init.headers));
+      }
+    }
+    return fetch(input, init);
+  } }));
   try {
     const controller = new AbortController(); const pending = client.callTool({ name: 'capability_graph_match', arguments: { input: 'Read' } }, { signal: controller.signal });
     const rejected = assert.rejects(pending); await begin; controller.abort(); await rejected; await Promise.race([end, delay(2000).then(() => { throw new Error('MCP cancellation did not reach executor'); })]);
+    begin = new Promise<void>(resolve => { started = resolve; }); end = new Promise<void>(resolve => { aborted = resolve; });
+    assert(callBody && callHeaders);
+    const raw = httpRequest(address.url, { method: 'POST', headers: callHeaders });
+    raw.on('error', () => {});
+    const receiveFailure = new Promise<never>((_resolve, reject) => raw.once('response', response => {
+      response.resume();
+      if (response.statusCode! >= 400) reject(new Error(`Raw call returned HTTP ${response.statusCode}`));
+    }));
+    raw.end(JSON.stringify({ ...callBody, id: 'raw-disconnect' }));
+    try {
+      await Promise.race([begin, receiveFailure, delay(2000, undefined, { ref: false }).then(() => { throw new Error('Raw call did not reach the model'); })]);
+      raw.destroy();
+      await Promise.race([end, delay(2000, undefined, { ref: false }).then(() => { throw new Error('Socket disconnect did not reach the model'); })]);
+    }
+    finally { raw.destroy(); }
     begin = new Promise<void>(resolve => { started = resolve; }); end = new Promise<void>(resolve => { aborted = resolve; });
     const second = client.callTool({ name: 'capability_graph_match', arguments: { input: 'Read' } }); const stopped = assert.rejects(second); await begin; await server.close(); await stopped; await end;
     assert.equal((await graph.listCatalog()).items.length, 2);
