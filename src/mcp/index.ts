@@ -10,7 +10,12 @@ import { hasExplicitScope } from '../runtime.js';
 import { copyJSON } from '../json.js';
 import type { CapabilityGraph } from '../graph.js';
 
-export interface McpLimits { maxBodyBytes?: number; maxResponseBytes?: number; maxInFlight?: number; requestTimeoutMs?: number; shutdownTimeoutMs?: number }
+export interface McpLimits {
+  maxBodyBytes?: number; maxResponseBytes?: number; maxInFlight?: number;
+  /** Overall deadline from receipt of the headers. Defaults to 30s for static-only HTTP. */
+  requestTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
+}
 export interface McpHttpOptions {
   host?: string; port?: number; path?: string; access?: 'local' | 'public-readonly' | 'private';
   auth?: { type: 'none' } | { type: 'bearer'; token: string }; publicDocuments?: boolean;
@@ -39,6 +44,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     if ((key === 'requestTimeoutMs' || key === 'shutdownTimeoutMs') && value > 2147483647) fail('CG_CONFIG_INVALID', 'config', 'MCP timeouts must not exceed 2147483647 milliseconds', 'check_config');
     limits[key as keyof typeof limits] = value;
   }
+  const requestTimeout = options.enableMatch ? http.limits?.requestTimeoutMs : limits.requestTimeoutMs;
   if (!Number.isInteger(port) || port < 0 || port > 65535 || typeof host !== 'string' || !host || typeof route !== 'string' || !route.startsWith('/') || /[?#]/.test(route) || !['local', 'public-readonly', 'private'].includes(access) || http.publicDocuments !== undefined && typeof http.publicDocuments !== 'boolean') fail('CG_CONFIG_INVALID', 'config', 'Invalid MCP HTTP endpoint or access mode', 'check_config');
   const auth = http.auth === undefined ? { type: 'none' as const } : http.auth;
   if (!auth || typeof auth !== 'object' || Array.isArray(auth)) fail('CG_CONFIG_INVALID', 'config', 'MCP authentication must be an object', 'check_config');
@@ -47,7 +53,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     if (access === 'local' && !loopback(host)) fail('CG_CONFIG_INVALID', 'config', 'Local HTTP must bind a loopback address', 'check_config');
     if (access === 'private' && !loopback(host) && auth.type !== 'bearer') fail('CG_CONFIG_INVALID', 'config', 'Remote private HTTP requires bearer authentication', 'check_config');
     if (access === 'public-readonly' && (!hasExplicitScope(options.graph) || options.enableMatch)) fail('CG_CONFIG_INVALID', 'config', 'Public HTTP requires explicit approved Providers and forbids server match', 'check_config');
-    if (options.enableMatch && (http.limits?.requestTimeoutMs === undefined || limits.requestTimeoutMs < 65000)) fail('CG_CONFIG_INVALID', 'config', 'HTTP match needs an explicit request deadline covering its 60-second Graph deadline', 'check_config');
   }
   for (const field of [http.allowedOrigins, http.allowedHostnames]) if (field !== undefined && (!Array.isArray(field) || field.some(value => typeof value !== 'string' || !value.trim()))) fail('CG_CONFIG_INVALID', 'config', 'Hostnames and origins must be explicit string arrays', 'check_config');
   const hostnames = new Set((http.allowedHostnames ?? (loopback(host) ? ['localhost', '127.0.0.1', '::1'] : [host])).map(h => {
@@ -94,7 +99,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             address = { transport: 'stdio' };
           } else {
             handler = createMcpHandler(factory, { legacy: 'reject' });
-            listener = createServer((req, res) => { void handleHttp(req, res); });
+            // Node bounds headers before invoking the handler. The handler already times body receipt.
+            listener = createServer({ headersTimeout: defaults.requestTimeoutMs, requestTimeout: 0 }, (req, res) => { void handleHttp(req, res); });
             listener.listen(port, host); await once(listener, 'listening');
             const bound = listener.address(); if (!bound || typeof bound === 'string') throw new Error('No HTTP address');
             const boundHost = bound.address.includes(':') ? '[' + bound.address + ']' : bound.address;
@@ -147,7 +153,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     const declared = req.headers['content-length'];
     if (declared !== undefined && (!/^\d+$/.test(String(declared)) || Number(declared) > limits.maxBodyBytes)) { response(res, 413, 'Request body exceeds maxBodyBytes'); return; }
     const controller = new AbortController(); active.add(controller);
-    const timer = setTimeout(() => { controller.abort(new Error('MCP request deadline exceeded')); response(res, 504, 'Request deadline exceeded'); }, limits.requestTimeoutMs);
+    const timer = setTimeout(() => { controller.abort(new Error('MCP request deadline exceeded')); response(res, 504, 'Request deadline exceeded'); }, requestTimeout ?? defaults.requestTimeoutMs);
     const disconnect = () => { if (!res.writableFinished) controller.abort(new Error('MCP client disconnected')); };
     req.once('aborted', disconnect); res.once('close', disconnect);
     try {
@@ -165,21 +171,25 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         req.on('data', data); req.once('end', end); req.once('error', error); controller.signal.addEventListener('abort', abort, { once: true });
         if (controller.signal.aborted) abort();
       });
+      if (requestTimeout === undefined) clearTimeout(timer);
       if (controller.signal.aborted) return;
       const headers = new Headers(); for (const [key, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(key, value); else if (value) for (const item of value) headers.append(key, item);
       const request = new Request(`http://${req.headers.host}${req.url}`, { method: req.method!, headers, ...(body.length && req.method !== 'GET' ? { body: new Uint8Array(body) } : {}), signal: controller.signal });
       const result = await handler!.fetch(request);
       if (controller.signal.aborted || res.destroyed) { await result.body?.cancel(); return; }
       result.headers.forEach((value, key) => res.setHeader(key, value)); res.writeHead(result.status);
-      const reader = result.body?.getReader(); let sent = 0;
+      const reader = result.body?.getReader(); let sent = 0; let consumed = false;
       if (reader) try {
         for (;;) {
-          const { done, value } = await reader.read(); if (done) break;
+          const { done, value } = await reader.read(); if (done) { consumed = true; break; }
           sent += value.length;
-          if (sent > limits.maxResponseBytes) { controller.abort(); await reader.cancel(); res.destroy(); return; }
+          if (sent > limits.maxResponseBytes) { controller.abort(); res.destroy(); return; }
           if (!res.write(value)) await once(res, 'drain', { signal: controller.signal });
         }
-      } finally { reader.releaseLock(); }
+      } finally {
+        if (!consumed) void reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
       res.end();
     } catch { if (!res.destroyed && !res.writableEnded) response(res, controller.signal.aborted ? 504 : 400, controller.signal.aborted ? 'Request terminated' : 'Invalid MCP request'); }
     finally { clearTimeout(timer); active.delete(controller); req.off('aborted', disconnect); res.off('close', disconnect); }

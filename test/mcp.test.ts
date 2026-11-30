@@ -53,7 +53,7 @@ test('HTTP request and shutdown timers reject values beyond the Node timer range
 test('model recovery actions agree across SDK, Tool Adapter and actual MCP projection', async () => {
   for (const [code, nextAction] of [['CG_MODEL_CONTEXT_EXCEEDED', 'narrow_scope'], ['CG_MODEL_OUTPUT_TOO_LARGE', 'narrow_scope'], ['CG_MODEL_REFUSED', 'fix_input'], ['CG_MODEL_INVALID_SELECTION', 'refresh'], ['CG_MODEL_UNAVAILABLE', 'check_config']] as const) {
     const graph = await CapabilityGraph.open({ providers: [{ definition: p() }], model: { id: 'recovery', async select() { throw new GraphError(code, 'match', 'private upstream detail', nextAction); } } });
-    const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0, limits: { requestTimeoutMs: 65000 } } });
+    const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0 } });
     const client = new Client({ name: 'recovery-consumer', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
     try {
       let sdkError: unknown;
@@ -151,6 +151,72 @@ test('actual serialized MCP result budget returns an explicit tool error instead
     finally { await client.close(); await server.close(); }
   }, definition);
 });
+test('match-enabled HTTP keeps a slow model running past the old request and match deadlines', { timeout: 5000 }, async t => {
+  let started!: (signal: AbortSignal) => void;
+  let release!: () => void;
+  const began = new Promise<AbortSignal>(resolve => { started = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const graph = await CapabilityGraph.open({ providers: [{ definition: p() }], model: { id: 'slow-match', async select(request) {
+    started(request.signal); await hold; return { decision: 'selected', ids: ['acme::route'] };
+  } } });
+  const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0 } });
+  const client = new Client({ name: 'long-match', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  try {
+    const address = await server.start(); assert(address.transport === 'http');
+    await client.connect(new StreamableHTTPClientTransport(new URL(address.url)));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const pending = client.callTool({ name: 'capability_graph_match', arguments: { input: 'Read' } }, { timeout: 900000 });
+    const signal = await began;
+    for (const step of [31000, 30000, 240000, 300000]) {
+      t.mock.timers.tick(step);
+      assert.equal(signal.aborted, false);
+    }
+    release(); assert.deepEqual((await pending).structuredContent, await graph.match({ input: 'Read' }));
+  } finally { release(); t.mock.timers.reset(); await client.close(); await server.close(); await graph.close(); }
+});
+
+test('match-enabled HTTP retains a receive timer for a slow request body', { timeout: 5000 }, async t => {
+  let calls = 0;
+  const graph = await CapabilityGraph.open({ providers: [{ definition: p() }], model: { id: 'unfinished-body', async select() { calls++; return { decision: 'none', ids: [] }; } } });
+  const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0, limits: { maxInFlight: 1 } } });
+  let request: ReturnType<typeof httpRequest> | undefined;
+  try {
+    const address = await server.start(); assert(address.transport === 'http');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const status = new Promise<number>((resolve, reject) => {
+      request = httpRequest(address.url, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': 128 } }, result => { result.resume(); resolve(result.statusCode!); });
+      request.once('error', reject); request.write('{');
+    });
+    // Confirm the incomplete request entered the handler before advancing its timer.
+    const probe = () => new Promise<number>((resolve, reject) => {
+      const check = httpRequest(address.url, { agent: false }, result => { result.resume(); resolve(result.statusCode!); });
+      check.once('error', reject); check.end();
+    });
+    assert.equal(await probe(), 429);
+    t.mock.timers.tick(30000);
+    assert.equal(await status, 504);
+    assert.equal(calls, 0);
+  } finally { request?.destroy(); t.mock.timers.reset(); await server.close(); await graph.close(); }
+});
+
+test('an explicit short HTTP request deadline cancels an active match', { timeout: 5000 }, async t => {
+  let started!: (signal: AbortSignal) => void;
+  const began = new Promise<AbortSignal>(resolve => { started = resolve; });
+  const graph = await CapabilityGraph.open({ providers: [{ definition: p() }], model: { id: 'host-deadline', select(request) { started(request.signal); return new Promise(() => {}); } } });
+  const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0, limits: { requestTimeoutMs: 25 } } });
+  const client = new Client({ name: 'host-deadline', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  try {
+    const address = await server.start(); assert(address.transport === 'http');
+    await client.connect(new StreamableHTTPClientTransport(new URL(address.url)));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const pending = assert.rejects(client.callTool({ name: 'capability_graph_match', arguments: { input: 'Read' } }), /Request deadline exceeded/);
+    const signal = await began;
+    t.mock.timers.tick(25);
+    await pending;
+    assert.equal(signal.reason.code, 'CG_MODEL_CANCELLED');
+  } finally { t.mock.timers.reset(); await client.close(); await server.close(); await graph.close(); }
+});
+
 test('official modern HTTP cancellation reaches the borrowed Graph model and server shutdown aborts an active turn', async () => {
   let started!: () => void, aborted!: () => void;
   let begin = new Promise<void>(resolve => { started = resolve; });
@@ -158,7 +224,7 @@ test('official modern HTTP cancellation reaches the borrowed Graph model and ser
   const graph = await CapabilityGraph.open({ providers: [{ definition: p() }], model: { id: 'cancellation-probe', async select(request) {
     started(); return new Promise((_resolve, reject) => request.signal.addEventListener('abort', () => { aborted(); reject(request.signal.reason); }, { once: true }));
   } } });
-  const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0, limits: { requestTimeoutMs: 75000, shutdownTimeoutMs: 500 } } });
+  const server = createMcpServer({ graph, transport: 'http', enableMatch: true, http: { port: 0, limits: { shutdownTimeoutMs: 500 } } });
   const address = await server.start(); if (address.transport !== 'http') throw new Error();
   const client = new Client({ name: 'cancellation-probe', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
   await client.connect(new StreamableHTTPClientTransport(new URL(address.url)));
